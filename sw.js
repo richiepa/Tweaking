@@ -1,4 +1,4 @@
-const CACHE = "tweaking-v11";
+const CACHE = "tweaking-v12";
 const ASSETS = [
   "./",
   "./index.html",

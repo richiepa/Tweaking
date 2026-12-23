@@ -54,11 +54,16 @@
     </section>
 
     <section class="card log-card" aria-label="Log an entry">
-      <div class="level-readout">
-        <output id="level-value" for="level">5.0</output>
+      <div id="mode-row" class="mode-row" role="group" aria-label="What to log">
+        <button class="mode-btn" data-mode="day" type="button">Day</button>
+        <button class="mode-btn" data-mode="tweak" type="button">Tweak</button>
       </div>
-      <input type="range" id="level" min="1" max="10" step="0.1" value="5" aria-label="Tweak level from 1 to 10">
-      <div class="scale-ends" aria-hidden="true"><span>1</span><span>10</span></div>
+      <div class="level-readout">
+        <output id="level-value" for="level">0.0</output>
+        <span id="level-caption" class="level-caption">how was today?</span>
+      </div>
+      <input type="range" id="level" min="-5" max="5" step="0.1" value="0" aria-label="Day rating from -5 to +5">
+      <div class="scale-ends" aria-hidden="true"><span id="scale-min">-5</span><span id="scale-mid">0</span><span id="scale-max">+5</span></div>
       <div class="note-row">
         <textarea id="note" maxlength="2000" rows="1" placeholder="note (optional)" aria-label="Optional note"></textarea>
         <button id="photo-btn" class="icon-btn pic-btn" type="button" aria-label="Take a selfie for this entry">

@@ -338,10 +338,38 @@ h2 {
 }
 .log-card input[type="text"]::placeholder { color: #9d9587; }
 
+/* mode toggle (Day / Tweak) */
+.mode-row {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 14px;
+  background: #211e1a;
+  border-radius: 12px;
+}
+.mode-btn {
+  flex: 1;
+  padding: 8px 0;
+  font-size: 14px;
+  font-weight: 600;
+  background: transparent;
+  color: #9d9587;
+  border-radius: 9px;
+}
+.mode-btn.active {
+  background: #403b34;
+  color: #f5f1ea;
+}
+
 .level-readout {
   display: flex;
   align-items: baseline;
+  gap: 12px;
   margin-bottom: 4px;
+}
+.level-caption {
+  font-size: 14px;
+  color: #9d9587;
 }
 #level-value {
   font-size: 56px;

@@ -80,6 +80,12 @@
   function recallSession() {
     try { return localStorage.getItem("tweaking-profile"); } catch (e) { return null; }
   }
+  function rememberMode(m) {
+    try { localStorage.setItem("tweaking-mode", m); } catch (e) { /* private mode etc. */ }
+  }
+  function recallMode() {
+    try { return localStorage.getItem("tweaking-mode"); } catch (e) { return null; }
+  }
 
   // ---- Passwords (salted hash, on-device only; gates the UI, not encryption) ----
   async function hashPassword(password, salt) {
@@ -109,14 +115,24 @@
   let authMode = "login"; // or "register"
   let expanded = null; // {id, action: "switch" | "delete" | "setpw"} row expansion
 
+  // what the slider logs: "day" (-5..+5, 0 = baseline) is the main mode,
+  // "tweak" (1..10) is the original. Each entry stores its own kind.
+  let mode = recallMode() === "tweak" ? "tweak" : "day";
+  const entryKind = (e) => e.kind || "tweak"; // entries from before modes were tweaks
+
   // the chart's visible time window: null = everything; pan/pinch sets it
   let viewStart = null;
   let viewEnd = null;
 
+  // the active profile's entries for the current mode, newest first
+  function modeEntries() {
+    return entries.filter((e) => entryKind(e) === mode);
+  }
+
   function fullWindow() {
     let lo = Infinity;
     let hi = -Infinity;
-    for (const e of entries) {
+    for (const e of modeEntries()) {
       if (e.createdAt < lo) lo = e.createdAt;
       if (e.createdAt > hi) hi = e.createdAt;
     }
@@ -129,8 +145,9 @@
   }
 
   function visibleEntries() {
-    if (viewStart == null) return entries;
-    return entries.filter((e) => e.createdAt >= viewStart && e.createdAt <= viewEnd);
+    const src = modeEntries();
+    if (viewStart == null) return src;
+    return src.filter((e) => e.createdAt >= viewStart && e.createdAt <= viewEnd);
   }
   let pendingPhoto = null; // blob attached to the next log
   let pendingSong = null; // {title, artist, art, preview} for the next log
@@ -141,6 +158,11 @@
   const appEl = $("app");
   const levelInput = $("level");
   const levelValue = $("level-value");
+  const levelCaption = $("level-caption");
+  const modeRow = $("mode-row");
+  const scaleMin = $("scale-min");
+  const scaleMid = $("scale-mid");
+  const scaleMax = $("scale-max");
   const noteInput = $("note");
   const logBtn = $("log-btn");
   const historyEl = $("history");
@@ -215,47 +237,84 @@
     while (liveUrls.length) URL.revokeObjectURL(liveUrls.pop());
   }
 
-  // ---- Level formatting & severity ----
+  // ---- Scales, formatting & severity ----
   const round1 = (v) => Math.round(v * 10) / 10;
-  const fmt = (v) => round1(v).toFixed(1);
 
-  // quiet tan -> orange -> red as the level climbs
-  const SEV_STOPS = [
+  // Each mode's slider range, chart axis and composer copy.
+  const SCALES = {
+    day: {
+      min: -5, max: 5, def: 0, base: 0,
+      grid: [-4, -2, 2, 4],
+      ends: ["-5", "0", "+5"],
+      caption: "how was today?",
+      sliderAria: "Day rating from -5 to +5",
+      chartAria: "Day rating over time; values are listed under Entries",
+    },
+    tweak: {
+      min: 1, max: 10, def: 5, base: 1,
+      grid: [2, 4, 6, 8, 10],
+      ends: ["1", "", "10"],
+      caption: "how bad are you tweaking?",
+      sliderAria: "Tweak level from 1 to 10",
+      chartAria: "Tweak level over time; values are listed under Entries",
+    },
+  };
+
+  // signed for day (+3.0 / 0.0 / -2.0), plain for tweak (5.0)
+  function fmtVal(kind, v) {
+    const r = round1(v);
+    if (kind === "day") return (r > 0 ? "+" : "") + r.toFixed(1);
+    return r.toFixed(1);
+  }
+
+  // tweak: quiet tan -> orange -> red as the level climbs
+  const TWEAK_STOPS = [
     [1, [168, 154, 132]],
     [4.5, [229, 121, 62]],
     [7, [224, 90, 43]],
     [10, [224, 59, 48]],
   ];
+  // day: diverging — red (bad) -> neutral tan (baseline) -> green (good)
+  const DAY_STOPS = [
+    [-5, [224, 101, 82]],
+    [0, [143, 135, 122]],
+    [5, [91, 189, 130]],
+  ];
 
-  function sevRgb(v) {
-    if (v <= SEV_STOPS[0][0]) return SEV_STOPS[0][1];
-    for (let i = 1; i < SEV_STOPS.length; i++) {
-      const [stop, c] = SEV_STOPS[i];
-      const [prev, pc] = SEV_STOPS[i - 1];
+  function interpStops(stops, v) {
+    if (v <= stops[0][0]) return stops[0][1];
+    for (let i = 1; i < stops.length; i++) {
+      const [stop, c] = stops[i];
+      const [prev, pc] = stops[i - 1];
       if (v <= stop) {
         const t = (v - prev) / (stop - prev);
         return pc.map((ch, j) => Math.round(ch + (c[j] - ch) * t));
       }
     }
-    return SEV_STOPS[SEV_STOPS.length - 1][1];
+    return stops[stops.length - 1][1];
   }
 
-  const sevColor = (v) => `rgb(${sevRgb(v).join(",")})`;
-  const sevTint = (v) => `rgba(${sevRgb(v).join(",")},0.16)`;
+  const sevRgb = (kind, v) => interpStops(kind === "day" ? DAY_STOPS : TWEAK_STOPS, v);
+  const sevColor = (kind, v) => `rgb(${sevRgb(kind, v).join(",")})`;
+  const sevTint = (kind, v) => `rgba(${sevRgb(kind, v).join(",")},0.18)`;
 
   // ---- Slider ----
-  function syncSlider(input, valueEl) {
+  function syncSlider(input, valueEl, kind) {
     const v = Number(input.value);
     const pct = ((v - input.min) / (input.max - input.min)) * 100;
-    const sev = sevColor(v);
+    const sev = sevColor(kind, v);
     input.style.setProperty("--pct", pct + "%");
     input.style.setProperty("--sev", sev);
     valueEl.style.setProperty("--sev", sev);
-    valueEl.textContent = fmt(v);
+    valueEl.textContent = fmtVal(kind, v);
   }
 
-  // the readout shakes past 7 and pulses red past 9
+  // in tweak mode the readout shakes past 7 and pulses red past 9
   function applyScary(v) {
+    if (mode !== "tweak") {
+      levelValue.classList.remove("danger", "shaking");
+      return;
+    }
     const amp = v >= 7 ? ((v - 7) / 3) * 3 : 0;
     levelValue.style.setProperty("--amp", amp.toFixed(2) + "px");
     levelValue.classList.toggle("danger", v >= 9);
@@ -263,12 +322,46 @@
   }
 
   function syncMainSlider() {
-    syncSlider(levelInput, levelValue);
+    syncSlider(levelInput, levelValue, mode);
     applyScary(Number(levelInput.value));
   }
 
   levelInput.addEventListener("input", syncMainSlider);
-  syncMainSlider();
+
+  // Point the composer at the current mode's scale and copy.
+  function applyModeUI() {
+    const sc = SCALES[mode];
+    levelInput.min = sc.min;
+    levelInput.max = sc.max;
+    levelInput.step = "0.1";
+    levelInput.value = sc.def;
+    levelInput.setAttribute("aria-label", sc.sliderAria);
+    scaleMin.textContent = sc.ends[0];
+    scaleMid.textContent = sc.ends[1];
+    scaleMax.textContent = sc.ends[2];
+    levelCaption.textContent = sc.caption;
+    for (const b of modeRow.querySelectorAll(".mode-btn")) {
+      b.classList.toggle("active", b.dataset.mode === mode);
+    }
+    syncMainSlider();
+  }
+
+  function setMode(m) {
+    if (m === mode) return;
+    mode = m;
+    rememberMode(m);
+    editingId = null;
+    selectedId = null;
+    viewStart = null;
+    viewEnd = null;
+    applyModeUI();
+    render();
+  }
+
+  modeRow.addEventListener("click", (e) => {
+    const btn = e.target.closest(".mode-btn");
+    if (btn) setMode(btn.dataset.mode);
+  });
 
   // ---- Photos ----
   function resizeImage(file, maxDim, quality) {
@@ -915,6 +1008,7 @@
     const entry = {
       id: newId(),
       profileId: activeProfileId,
+      kind: mode,
       level: round1(Number(levelInput.value)),
       note: noteInput.value.trim().slice(0, 2000),
       photo: pendingPhoto,
@@ -931,7 +1025,7 @@
     entries.unshift(entry);
     noteInput.value = "";
     autosize(noteInput);
-    levelInput.value = "5";
+    levelInput.value = SCALES[mode].def;
     clearPendingPhoto();
     clearPendingSong();
     songSearch.hidden = true;
@@ -1006,8 +1100,8 @@
 
     const chip = document.createElement("span");
     chip.className = "chip";
-    chip.textContent = fmt(entry.level);
-    chip.style.background = sevTint(entry.level);
+    chip.textContent = fmtVal(entryKind(entry), entry.level);
+    chip.style.background = sevTint(entryKind(entry), entry.level);
 
     const body = document.createElement("div");
     body.className = "entry-body";
@@ -1119,18 +1213,20 @@
     const form = document.createElement("div");
     form.className = "edit-form";
 
+    const kind = entryKind(entry);
+    const sc = SCALES[kind];
     const levelRow = document.createElement("div");
     levelRow.className = "edit-level";
     const out = document.createElement("output");
-    out.textContent = fmt(entry.level);
+    out.textContent = fmtVal(kind, entry.level);
     const range = document.createElement("input");
     range.type = "range";
-    range.min = "1";
-    range.max = "10";
+    range.min = String(sc.min);
+    range.max = String(sc.max);
     range.step = "0.1";
     range.value = String(entry.level);
-    range.setAttribute("aria-label", "Tweak level from 1 to 10");
-    range.addEventListener("input", () => syncSlider(range, out));
+    range.setAttribute("aria-label", sc.sliderAria);
+    range.addEventListener("input", () => syncSlider(range, out, kind));
     levelRow.append(out, range);
 
     const note = document.createElement("textarea");
@@ -1192,7 +1288,7 @@
     actions.append(cancel, save);
 
     form.append(levelRow, note, actions);
-    requestAnimationFrame(() => syncSlider(range, out));
+    requestAnimationFrame(() => syncSlider(range, out, kind));
     return form;
   }
 
@@ -1209,24 +1305,27 @@
     if (old) old.remove();
     chartGeom = null;
     chartApi = null;
-    if (!entries.length) return;
+    const src = modeEntries();
+    if (!src.length) return;
 
+    const sc = SCALES[mode];
     const [f0, f1] = fullWindow();
     const t0 = viewStart != null ? viewStart : f0;
     const t1 = viewStart != null ? viewEnd : f1;
 
-    const pts = [...entries].sort((a, b) => a.createdAt - b.createdAt);
+    const pts = [...src].sort((a, b) => a.createdAt - b.createdAt);
     const width = Math.max(chartEl.clientWidth || 320, 200);
     const plotW = width - M.left - M.right;
     const plotH = CHART_H - M.top - M.bottom;
 
     const x = (t) => M.left + ((t - t0) / (t1 - t0)) * plotW;
-    const y = (v) => M.top + (1 - (v - 1) / 9) * plotH;
+    const y = (v) => M.top + (1 - (v - sc.min) / (sc.max - sc.min)) * plotH;
+    const yBase = y(sc.base); // where the area fill and axis line sit
 
     const svg = document.createElementNS(SVG_NS, "svg");
     svg.setAttribute("viewBox", `0 0 ${width} ${CHART_H}`);
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "Tweak level over time; values are listed under Entries");
+    svg.setAttribute("aria-label", sc.chartAria);
 
     const el = (name, attrs, parent) => {
       const node = document.createElementNS(SVG_NS, name);
@@ -1236,15 +1335,15 @@
     };
     const css = (name) => `var(--${name})`;
 
-    // gridlines + y labels (2..10), baseline at 1
-    for (const v of [2, 4, 6, 8, 10]) {
+    // gridlines + y labels for this scale, with the baseline drawn stronger
+    for (const v of sc.grid) {
       el("line", { x1: M.left, x2: width - M.right, y1: y(v), y2: y(v), stroke: css("grid"), "stroke-width": 1 });
       const lbl = el("text", { x: M.left - 8, y: y(v) + 3.5, "text-anchor": "end", "font-size": 11, fill: css("muted") });
       lbl.textContent = String(v);
     }
-    el("line", { x1: M.left, x2: width - M.right, y1: y(1), y2: y(1), stroke: css("axis"), "stroke-width": 1 });
-    const one = el("text", { x: M.left - 8, y: y(1) + 3.5, "text-anchor": "end", "font-size": 11, fill: css("muted") });
-    one.textContent = "1";
+    el("line", { x1: M.left, x2: width - M.right, y1: yBase, y2: yBase, stroke: css("axis"), "stroke-width": mode === "day" ? 1.5 : 1 });
+    const baseLbl = el("text", { x: M.left - 8, y: yBase + 3.5, "text-anchor": "end", "font-size": 11, fill: css("muted") });
+    baseLbl.textContent = String(sc.base);
 
     // x tick labels: first, last, middle if there's room
     const spansDays = t1 - t0 > 86400e3;
@@ -1277,7 +1376,7 @@
       const seg = coords.slice(a, b + 1);
       const line = seg.map((c, i) => (i ? "L" : "M") + c[0].toFixed(1) + " " + c[1].toFixed(1)).join(" ");
       el("path", {
-        d: `${line} L ${seg[seg.length - 1][0].toFixed(1)} ${y(1)} L ${seg[0][0].toFixed(1)} ${y(1)} Z`,
+        d: `${line} L ${seg[seg.length - 1][0].toFixed(1)} ${yBase.toFixed(1)} L ${seg[0][0].toFixed(1)} ${yBase.toFixed(1)} Z`,
         fill: css("wash"),
       }, marks);
       el("path", {
@@ -1329,7 +1428,7 @@
       focusDot.setAttribute("cy", cy);
       focusDot.setAttribute("visibility", "visible");
 
-      tipValue.textContent = fmt(p.level) + " / 10";
+      tipValue.textContent = fmtVal(mode, p.level) + (mode === "tweak" ? " / 10" : "");
       tipTime.textContent = " " + timeLabel(p.createdAt);
       tipNote.textContent = p.note || "";
       tip.hidden = false;
@@ -1549,9 +1648,10 @@
       renderAuth();
       return;
     }
-    const has = entries.length > 0;
+    const has = modeEntries().length > 0;
     historyEl.hidden = !has;
     emptyEl.hidden = has;
+    emptyEl.textContent = mode === "day" ? "No days logged yet." : "No tweaks logged yet.";
     renderTrendHead();
     renderList();
     renderChart();
@@ -1600,6 +1700,7 @@
       activeProfileId = null;
       authMode = "register";
     }
+    applyModeUI(); // point the composer at the saved mode before first paint
     render();
   })();
 
